@@ -27,6 +27,7 @@ from .const import (
     MAX_STEP_LENGTH,
     MAX_STEPS,
     MAX_TITLE_LENGTH,
+    RATINGS,
     SAVE_DELAY,
     SECTIONS,
     STORAGE_KEY,
@@ -89,6 +90,17 @@ def normalise_card(raw: dict[str, Any]) -> dict[str, Any]:
     # Nothing writes to it yet; stored links are kept as they are.
     linked = raw.get("linked_jobs")
     card["linked_jobs"] = list(linked) if isinstance(linked, list) else []
+    # Each person's private rating of how heavy the card is, keyed by person.
+    ratings = raw.get("ratings")
+    card["ratings"] = (
+        {
+            str(person): rating
+            for person, rating in ratings.items()
+            if rating in RATINGS
+        }
+        if isinstance(ratings, dict)
+        else {}
+    )
     card["created_at"] = raw.get("created_at") or now
     card["updated_at"] = raw.get("updated_at") or now
     return card
@@ -104,6 +116,7 @@ class FairPlayStore:
             hass, STORAGE_VERSION, STORAGE_KEY
         )
         self._cards: dict[str, dict[str, Any]] = {}
+        self.reveal_ratings = False
         self._listeners: list[Callable[[], None]] = []
 
     # ----- loading and saving -------------------------------------------
@@ -111,6 +124,7 @@ class FairPlayStore:
     async def async_load(self) -> None:
         """Load cards from storage."""
         data = await self._store.async_load() or {}
+        self.reveal_ratings = bool(data.get("reveal_ratings", False))
         self._cards = {}
         for raw in data.get("cards", []):
             if isinstance(raw, dict):
@@ -120,7 +134,7 @@ class FairPlayStore:
             self._renumber(owner)
 
     def _data_to_save(self) -> dict[str, Any]:
-        return {"cards": self.cards()}
+        return {"reveal_ratings": self.reveal_ratings, "cards": self.cards()}
 
     async def async_save_now(self) -> None:
         """Write any pending changes straight away."""
@@ -255,6 +269,28 @@ class FairPlayStore:
         del self._cards[card_id]
         self._renumber(card["owner"])
         self._changed()
+
+    @callback
+    def async_rate(self, card_id: str, person: str, rating: str | None) -> dict[str, Any]:
+        """Set or clear ``person``'s own rating of a card."""
+        card = self._get(card_id)
+        if rating is not None and rating not in RATINGS:
+            raise ValueError(f"Unknown rating: {rating}")
+        current = card["ratings"].get(person)
+        if current != rating:
+            if rating is None:
+                card["ratings"].pop(person, None)
+            else:
+                card["ratings"][person] = rating
+            self._changed()
+        return copy.deepcopy(card)
+
+    @callback
+    def async_set_reveal(self, reveal: bool) -> None:
+        """Show or hide everyone's ratings on the board."""
+        if self.reveal_ratings != reveal:
+            self.reveal_ratings = reveal
+            self._changed()
 
     @callback
     def async_unassign_missing(self, people: Iterable[str]) -> int:

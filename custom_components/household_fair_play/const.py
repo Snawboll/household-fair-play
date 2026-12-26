@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "household_fair_play"
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 STORAGE_KEY = DOMAIN
 STORAGE_VERSION = 1
@@ -19,6 +19,9 @@ DEFAULT_CARD_TYPE = "regular"
 # The three parts of owning a job, in Fair Play terms: conceiving (noticing),
 # planning and executing (doing). Each is a short list of steps.
 SECTIONS = ("noticing", "planning", "doing")
+
+# Each person's own sense of how heavy a card would be to hold.
+RATINGS = ("light", "medium", "heavy")
 
 MAX_TITLE_LENGTH = 120
 MAX_STEP_LENGTH = 200

@@ -2,6 +2,11 @@
 
 Every command is open to any signed-in Home Assistant user, so a partner with
 a non-admin login can use the board from the Companion app.
+
+Ratings are private: everything sent to a user carries only their own rating
+of each card, unless the board's "reveal weights" switch is on. Who "you" are
+comes from the Home Assistant user making the call, matched to a person on
+the board, never from anything the client sends.
 """
 
 from __future__ import annotations
@@ -22,6 +27,7 @@ from .const import (
     MAX_STEP_LENGTH,
     MAX_STEPS,
     MAX_TITLE_LENGTH,
+    RATINGS,
     SECTIONS,
 )
 from .store import CardNotFound, FairPlayStore
@@ -29,6 +35,7 @@ from .store import CardNotFound, FairPlayStore
 ERR_NOT_LOADED = "not_loaded"
 ERR_NOT_FOUND = "not_found"
 ERR_UNKNOWN_PERSON = "unknown_person"
+ERR_NOT_ON_BOARD = "not_on_board"
 
 _STEPS = vol.All(
     [vol.All(cv.string, vol.Length(max=MAX_STEP_LENGTH))],
@@ -59,14 +66,75 @@ def async_register(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_move)
     websocket_api.async_register_command(hass, ws_duplicate)
     websocket_api.async_register_command(hass, ws_delete)
+    websocket_api.async_register_command(hass, ws_rate)
+    websocket_api.async_register_command(hass, ws_reveal)
 
 
 def _runtime(hass: HomeAssistant) -> Any:
     return hass.data.get(DOMAIN)
 
 
-def _snapshot(runtime: Any) -> dict[str, Any]:
-    return {"people": list(runtime.people), "cards": runtime.store.cards()}
+def person_for_user(
+    hass: HomeAssistant, people: list[str], user_id: str | None
+) -> str | None:
+    """Return the board person linked to a Home Assistant user, if any."""
+    if not user_id:
+        return None
+    for person in people:
+        state = hass.states.get(person)
+        if state is not None and state.attributes.get("user_id") == user_id:
+            return person
+    return None
+
+
+def _me(hass: HomeAssistant, runtime: Any, connection: Any) -> str | None:
+    user = getattr(connection, "user", None)
+    return person_for_user(hass, runtime.people, user.id if user else None)
+
+
+def card_for(
+    card: dict[str, Any], people: list[str], me: str | None, reveal: bool
+) -> dict[str, Any]:
+    """Shape a card for one viewer, hiding other people's ratings."""
+    ratings = {
+        person: rating
+        for person, rating in card.get("ratings", {}).items()
+        if person in people
+    }
+    shaped = {k: v for k, v in card.items() if k != "ratings"}
+    shaped["rated_count"] = len(ratings)
+    if reveal:
+        shaped["ratings"] = ratings
+    else:
+        shaped["ratings"] = {me: ratings[me]} if me and me in ratings else {}
+    return shaped
+
+
+def _snapshot(hass: HomeAssistant, runtime: Any, connection: Any) -> dict[str, Any]:
+    me = _me(hass, runtime, connection)
+    reveal = runtime.store.reveal_ratings
+    return {
+        "people": list(runtime.people),
+        "me": me,
+        "reveal_ratings": reveal,
+        "cards": [
+            card_for(card, runtime.people, me, reveal)
+            for card in runtime.store.cards()
+        ],
+    }
+
+
+def _result_card(
+    hass: HomeAssistant, runtime: Any, connection: Any, card: dict[str, Any]
+) -> dict[str, Any]:
+    return {
+        "card": card_for(
+            card,
+            runtime.people,
+            _me(hass, runtime, connection),
+            runtime.store.reveal_ratings,
+        )
+    }
 
 
 def _check_loaded(
@@ -115,7 +183,9 @@ def ws_subscribe(
         if current is None:
             return
         connection.send_message(
-            websocket_api.event_message(msg["id"], _snapshot(current))
+            websocket_api.event_message(
+                msg["id"], _snapshot(hass, current, connection)
+            )
         )
 
     remove = runtime.async_add_listener(send_update)
@@ -132,7 +202,7 @@ def ws_list(
     """Return the people and cards."""
     if (runtime := _check_loaded(hass, connection, msg)) is None:
         return
-    connection.send_result(msg["id"], _snapshot(runtime))
+    connection.send_result(msg["id"], _snapshot(hass, runtime, connection))
 
 
 @websocket_api.websocket_command(
@@ -153,7 +223,7 @@ def ws_create(
         return
     fields = _fields_from(msg, ("id", "type", "owner"))
     card = _store(runtime).async_create(fields, owner=msg.get("owner"))
-    connection.send_result(msg["id"], {"card": card})
+    connection.send_result(msg["id"], _result_card(hass, runtime, connection, card))
 
 
 @websocket_api.websocket_command(
@@ -176,7 +246,7 @@ def ws_update(
     except CardNotFound:
         connection.send_error(msg["id"], ERR_NOT_FOUND, "Card not found")
         return
-    connection.send_result(msg["id"], {"card": card})
+    connection.send_result(msg["id"], _result_card(hass, runtime, connection, card))
 
 
 @websocket_api.websocket_command(
@@ -203,7 +273,7 @@ def ws_move(
     except CardNotFound:
         connection.send_error(msg["id"], ERR_NOT_FOUND, "Card not found")
         return
-    connection.send_result(msg["id"], {"card": card})
+    connection.send_result(msg["id"], _result_card(hass, runtime, connection, card))
 
 
 @websocket_api.websocket_command(
@@ -224,7 +294,7 @@ def ws_duplicate(
     except CardNotFound:
         connection.send_error(msg["id"], ERR_NOT_FOUND, "Card not found")
         return
-    connection.send_result(msg["id"], {"card": card})
+    connection.send_result(msg["id"], _result_card(hass, runtime, connection, card))
 
 
 @websocket_api.websocket_command(
@@ -246,3 +316,50 @@ def ws_delete(
         connection.send_error(msg["id"], ERR_NOT_FOUND, "Card not found")
         return
     connection.send_result(msg["id"])
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/cards/rate",
+        vol.Required("card_id"): cv.string,
+        vol.Required("rating"): vol.Any(None, vol.In(RATINGS)),
+    }
+)
+@callback
+def ws_rate(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict
+) -> None:
+    """Set or clear your own rating of a card: light, medium or heavy."""
+    if (runtime := _check_loaded(hass, connection, msg)) is None:
+        return
+    me = _me(hass, runtime, connection)
+    if me is None:
+        connection.send_error(
+            msg["id"],
+            ERR_NOT_ON_BOARD,
+            "Only people on the Fair Play board can rate cards",
+        )
+        return
+    try:
+        card = _store(runtime).async_rate(msg["card_id"], me, msg["rating"])
+    except CardNotFound:
+        connection.send_error(msg["id"], ERR_NOT_FOUND, "Card not found")
+        return
+    connection.send_result(msg["id"], _result_card(hass, runtime, connection, card))
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/board/reveal",
+        vol.Required("reveal"): cv.boolean,
+    }
+)
+@callback
+def ws_reveal(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict
+) -> None:
+    """Show or hide everyone's ratings. Shared: everyone sees the same."""
+    if (runtime := _check_loaded(hass, connection, msg)) is None:
+        return
+    _store(runtime).async_set_reveal(msg["reveal"])
+    connection.send_result(msg["id"], {"reveal_ratings": runtime.store.reveal_ratings})

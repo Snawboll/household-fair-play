@@ -4,7 +4,7 @@
   "type": "module",
   "description": "Tests for the Fair Play dashboard card. The card itself needs no build step.",
   "scripts": {
-    "test": "node --test tests/js/card.test.mjs tests/js/dom.test.mjs tests/js/drag.test.mjs"
+    "test": "node --test tests/js/card.test.mjs tests/js/dom.test.mjs tests/js/drag.test.mjs tests/js/ratings.test.mjs"
   },
   "engines": {
     "node": ">=20"

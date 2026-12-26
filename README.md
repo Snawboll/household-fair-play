@@ -32,6 +32,28 @@ This is cards only. Scheduling and the wider house rhythm belong elsewhere.
 
 There are no starter cards: you make your own.
 
+## Rating cards privately
+
+Each person can rate every card **Light**, **Medium** or **Heavy**: how heavy
+it would feel for them to hold. Pick **My rating** in a card's editor. Your
+rating is yours alone, and nobody else's screen shows it, until someone taps
+**Reveal weights** at the top of the board. That switch is shared, so both of
+you see the same thing. Once revealed, each card shows everyone's rating and
+highlights the cards where you differ. Tap **Hide weights** to put them away
+again.
+
+While ratings are hidden, a card shows your own rating and how many people
+have rated it, without saying what they picked. There's no scoring: the
+ratings are only there to talk about when you deal the cards.
+
+To rate, your Home Assistant login has to be linked to one of the people on
+the board (**Settings > People**, then the person's user). Copying a card
+doesn't copy its ratings.
+
+This is privacy between the people using the board, not a security feature.
+Home Assistant admins can still read the ratings in Home Assistant's storage
+files and backups.
+
 ## Install
 
 1. In HACS, open the menu, choose **Custom repositories**, and add
@@ -96,18 +118,26 @@ All commands are open to any signed-in user.
 
 | Command | Fields | Returns |
 | --- | --- | --- |
-| `household_fair_play/subscribe` | | Sends `{people, cards}` now and after every change |
-| `household_fair_play/list` | | `{people, cards}` |
+| `household_fair_play/subscribe` | | Sends `{people, me, reveal_ratings, cards}` now and after every change |
+| `household_fair_play/list` | | `{people, me, reveal_ratings, cards}` |
 | `household_fair_play/cards/create` | `owner`, any card field | `{card}` |
 | `household_fair_play/cards/update` | `card_id`, any card field | `{card}` |
 | `household_fair_play/cards/move` | `card_id`, `owner` (or `null`), `index` (optional) | `{card}` |
 | `household_fair_play/cards/duplicate` | `card_id` | `{card}` (the copy) |
 | `household_fair_play/cards/delete` | `card_id` | |
+| `household_fair_play/cards/rate` | `card_id`, `rating` (`light`, `medium`, `heavy` or `null`) | `{card}` |
+| `household_fair_play/board/reveal` | `reveal` (true or false) | `{reveal_ratings}` |
 
 Card fields: `title`, `card_type` (`regular` or `project`), `noticing`,
 `planning`, `doing` (lists of strings), `minimum_standard`, `notes`. A card
-also has `id`, `owner`, `position`, `created_at`, `updated_at` and
-`linked_jobs`.
+also has `id`, `owner`, `position`, `created_at`, `updated_at`,
+`linked_jobs`, `ratings` and `rated_count`.
+
+`me` is the person on the board linked to the Home Assistant user making the
+call, or `null`. A rating is always saved as that person's: the API takes no
+person from the caller. Every answer and update shows only the caller's own
+rating in `ratings` unless `reveal_ratings` is on, while `rated_count` always
+says how many people have rated.
 
 ### Linking Doing to jobs (planned)
 

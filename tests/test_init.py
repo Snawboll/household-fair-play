@@ -46,7 +46,12 @@ async def test_websocket_crud(hass: HomeAssistant, setup_entry, hass_ws_client) 
 
     msg = await _ws(client, type=f"{DOMAIN}/list")
     assert msg["success"]
-    assert msg["result"] == {"people": [ALEX, SAM], "cards": []}
+    assert msg["result"] == {
+        "people": [ALEX, SAM],
+        "me": None,
+        "reveal_ratings": False,
+        "cards": [],
+    }
 
     msg = await _ws(
         client,
@@ -138,7 +143,8 @@ async def test_subscribe_gets_live_updates(
     assert result["success"]
     first = await client.receive_json()
     assert first["type"] == "event"
-    assert first["event"] == {"people": [ALEX, SAM], "cards": []}
+    assert first["event"]["people"] == [ALEX, SAM]
+    assert first["event"]["cards"] == []
 
     # A change on another screen reaches this one.
     msg = await _ws(other, type=f"{DOMAIN}/cards/create", title="Lunches")

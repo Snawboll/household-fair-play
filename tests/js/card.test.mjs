@@ -97,3 +97,16 @@ test("names fall back sensibly", () => {
   assert.equal(typeLabel("project"), "Project");
   assert.equal(typeLabel("whatever"), "Daily or weekly");
 });
+
+test("ratings: labels and spotting a difference", async () => {
+  const { ratingLabel, ratingsDiffer } = await import(
+    "../../custom_components/household_fair_play/frontend/fair-play-card.js"
+  );
+  assert.equal(ratingLabel("heavy"), "Heavy");
+  assert.equal(ratingLabel(undefined), "Not rated");
+  assert.equal(ratingsDiffer({ ratings: { "person.alex": "heavy", "person.sam": "light" } }, people), true);
+  assert.equal(ratingsDiffer({ ratings: { "person.alex": "heavy", "person.sam": "heavy" } }, people), false);
+  assert.equal(ratingsDiffer({ ratings: { "person.alex": "heavy" } }, people), false);
+  // Ratings from someone no longer on the board don't count.
+  assert.equal(ratingsDiffer({ ratings: { "person.alex": "heavy", "person.gone": "light" } }, people), false);
+});

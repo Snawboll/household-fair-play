@@ -12,7 +12,7 @@
  */
 
 const DOMAIN = "household_fair_play";
-const VERSION = "0.1.0";
+const VERSION = "0.2.0";
 
 export const UNASSIGNED = "__unassigned__";
 
@@ -25,6 +25,12 @@ export const SECTIONS = [
 export const CARD_TYPES = [
   { key: "regular", label: "Daily or weekly" },
   { key: "project", label: "Project" },
+];
+
+export const RATINGS = [
+  { key: "light", label: "Light" },
+  { key: "medium", label: "Medium" },
+  { key: "heavy", label: "Heavy" },
 ];
 
 /* ------------------------------------------------------------------ */
@@ -122,6 +128,18 @@ export function initials(name) {
     .slice(0, 2)
     .map((word) => word.charAt(0).toUpperCase())
     .join("");
+}
+
+export function ratingLabel(rating) {
+  const found = RATINGS.find((r) => r.key === rating);
+  return found ? found.label : "Not rated";
+}
+
+/** True when two or more people rated a card and didn't all agree. */
+export function ratingsDiffer(card, people) {
+  const ratings = card.ratings || {};
+  const given = people.map((person) => ratings[person]).filter(Boolean);
+  return given.length > 1 && new Set(given).size > 1;
 }
 
 export function typeLabel(cardType) {
@@ -405,6 +423,22 @@ if (typeof HTMLElement !== "undefined" && typeof customElements !== "undefined")
       );
       this._owner = owner;
 
+      const me = this.board.me;
+      const rating = h(
+        "select",
+        {
+          class: "rating",
+          "aria-label": "My rating",
+          disabled: me ? null : true,
+          onchange: () => this._rate(rating.value),
+        },
+        h("option", { value: "", selected: !(me && card.ratings && card.ratings[me]) }, "Not rated"),
+        RATINGS.map((r) =>
+          h("option", { value: r.key, selected: !!(me && card.ratings && card.ratings[me] === r.key) }, r.label),
+        ),
+      );
+      this._rating = rating;
+
       const sections = SECTIONS.map((section) =>
         h(
           "label",
@@ -467,6 +501,16 @@ if (typeof HTMLElement !== "undefined" && typeof customElements !== "undefined")
             { class: "row" },
             h("div", { class: "segs", role: "group", "aria-label": "Kind of job" }, this._typeButtons),
             h("label", { class: "owner-wrap" }, h("span", { class: "hint" }, "Held by"), owner),
+            h(
+              "label",
+              { class: "owner-wrap" },
+              h(
+                "span",
+                { class: "hint" },
+                me ? "My rating, private until weights are revealed" : "Rating needs your login linked to a person on the board",
+              ),
+              rating,
+            ),
           ),
           sections,
           minimum,
@@ -559,6 +603,17 @@ if (typeof HTMLElement !== "undefined" && typeof customElements !== "undefined")
       }
     }
 
+    async _rate(value) {
+      try {
+        const result = await this.board.rateCard(this.card.id, value || null);
+        if (result && result.card) this.card = result.card;
+        this._setStatus("Saved");
+      } catch (err) {
+        const mine = this.board.me && this.card.ratings ? this.card.ratings[this.board.me] : "";
+        this._rating.value = mine || "";
+      }
+    }
+
     async _duplicate() {
       await this.flush();
       const copy = await this.board.duplicateCard(this.card.id);
@@ -607,6 +662,10 @@ if (typeof HTMLElement !== "undefined" && typeof customElements !== "undefined")
         this._typeButtons.forEach((button, i) => {
           button.setAttribute("aria-pressed", String(CARD_TYPES[i].key === card.card_type));
         });
+      }
+      if (this._rating && this._rating !== active) {
+        const mine = this.board.me && card.ratings ? card.ratings[this.board.me] || "" : "";
+        if (this._rating.value !== mine) this._rating.value = mine;
       }
       const ownerKey = keyFromOwner(this.board.columnOwner(card));
       if (this._owner && this._owner !== active && this._owner.value !== ownerKey) {
@@ -780,6 +839,8 @@ if (typeof HTMLElement !== "undefined" && typeof customElements !== "undefined")
       this._config = {};
       this._people = [];
       this._cards = [];
+      this.me = null;
+      this._reveal = false;
       this._loaded = false;
       this._error = null;
       this._unsub = null;
@@ -873,6 +934,8 @@ if (typeof HTMLElement !== "undefined" && typeof customElements !== "undefined")
     _onData(data) {
       this._people = data.people || [];
       this._cards = data.cards || [];
+      this.me = data.me || null;
+      this._reveal = !!data.reveal_ratings;
       this._loaded = true;
       this._error = null;
       if (this._drag && this._drag.started) {
@@ -927,6 +990,23 @@ if (typeof HTMLElement !== "undefined" && typeof customElements !== "undefined")
       } catch (err) {
         this.toast(`Couldn't move the card: ${(err && err.message) || "unknown error"}`);
         throw err;
+      }
+    }
+
+    async rateCard(cardId, rating) {
+      try {
+        return await this.callWS({ type: `${DOMAIN}/cards/rate`, card_id: cardId, rating });
+      } catch (err) {
+        this.toast(`Couldn't save your rating: ${(err && err.message) || "unknown error"}`);
+        throw err;
+      }
+    }
+
+    async setReveal(reveal) {
+      try {
+        await this.callWS({ type: `${DOMAIN}/board/reveal`, reveal });
+      } catch (err) {
+        this.toast(`Couldn't change the weights view: ${(err && err.message) || "unknown error"}`);
       }
     }
 
@@ -985,8 +1065,30 @@ if (typeof HTMLElement !== "undefined" && typeof customElements !== "undefined")
       const children = [h("style", {}, THEME + BOARD_CSS)];
       const showTitle = this._config.title !== false && this._config.title !== "";
       const card = h("ha-card", {});
-      if (showTitle) {
-        card.append(h("div", { class: "card-header" }, h("span", {}, this._config.title)));
+      const revealButton = this._loaded && !this._error
+        ? h(
+            "button",
+            {
+              class: `reveal-btn${this._reveal ? " on" : ""}`,
+              type: "button",
+              "aria-pressed": String(this._reveal),
+              title: this._reveal
+                ? "Hide everyone's ratings again"
+                : "Show everyone's ratings, on every screen",
+            },
+            icon(this._reveal ? "mdi:eye-off-outline" : "mdi:eye-outline"),
+            this._reveal ? "Hide weights" : "Reveal weights",
+          )
+        : null;
+      if (showTitle || revealButton) {
+        card.append(
+          h(
+            "div",
+            { class: `card-header${showTitle ? "" : " bare"}` },
+            h("span", { class: "header-title" }, showTitle ? this._config.title : ""),
+            revealButton,
+          ),
+        );
       }
 
       if (this._error) {
@@ -1107,6 +1209,38 @@ if (typeof HTMLElement !== "undefined" && typeof customElements !== "undefined")
           ),
         ),
         card.minimum_standard ? h("div", { class: "msc" }, card.minimum_standard) : null,
+        this._renderRatings(card),
+      );
+    }
+
+    _renderRatings(card) {
+      const ratings = card.ratings || {};
+      const total = this._people.length;
+      if (this._reveal) {
+        if (!card.rated_count) return null;
+        const differ = ratingsDiffer(card, this._people);
+        return h(
+          "div",
+          { class: `ratings revealed${differ ? " differ" : ""}` },
+          this._people.map((person) => {
+            const name = personName(this._hass, person);
+            const rating = ratings[person];
+            return h(
+              "span",
+              { class: `rating-chip ${rating || "none"}`, title: `${name}: ${ratingLabel(rating)}` },
+              `${initials(name)} ${rating ? ratingLabel(rating) : "–"}`,
+            );
+          }),
+          differ ? h("span", { class: "differ-note" }, "Different") : null,
+        );
+      }
+      const mine = this.me ? ratings[this.me] : undefined;
+      if (!mine && !card.rated_count) return null;
+      return h(
+        "div",
+        { class: "ratings" },
+        mine ? h("span", { class: `rating-chip ${mine}` }, `You: ${ratingLabel(mine)}`) : null,
+        h("span", { class: "rated-count" }, `Rated ${card.rated_count || 0} of ${total}`),
       );
     }
 
@@ -1118,6 +1252,10 @@ if (typeof HTMLElement !== "undefined" && typeof customElements !== "undefined")
         return;
       }
       const target = ev.target;
+      if (target.closest(".reveal-btn")) {
+        this.setReveal(!this._reveal);
+        return;
+      }
       const add = target.closest(".add-btn");
       if (add) {
         this.createCard(ownerFromKey(add.dataset.key));
@@ -1392,11 +1530,59 @@ if (typeof HTMLElement !== "undefined" && typeof customElements !== "undefined")
     :host(.dragging) { user-select: none; -webkit-user-select: none; }
     ha-card { overflow: hidden; }
     .card-header {
+      display: flex;
+      align-items: center;
+      gap: 8px;
       padding: 16px 16px 4px;
       font-size: var(--ha-card-header-font-size, 1.5rem);
       color: var(--ha-card-header-color, var(--fp-text));
       line-height: 1.3;
     }
+    .card-header.bare { padding: 8px 12px 0; }
+    .header-title { flex: 1; min-width: 0; }
+    .reveal-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border: 1px solid var(--fp-line);
+      border-radius: 999px;
+      background: none;
+      color: var(--fp-muted);
+      font-size: 0.85rem;
+      --mdc-icon-size: 18px;
+    }
+    .reveal-btn.on {
+      background: var(--fp-accent);
+      border-color: var(--fp-accent);
+      color: var(--text-primary-color, #fff);
+    }
+    .ratings {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      margin: 6px 8px 0 28px;
+      font-size: 0.75rem;
+    }
+    .ratings.differ {
+      padding: 4px 6px;
+      margin-left: 22px;
+      border-radius: 8px;
+      background: rgba(var(--rgb-warning-color, 255, 166, 0), 0.15);
+    }
+    .rating-chip {
+      padding: 1px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--fp-line);
+      color: var(--fp-text);
+    }
+    .rating-chip.light { border-color: var(--green-color, #4caf50); }
+    .rating-chip.medium { border-color: var(--amber-color, #ffc107); }
+    .rating-chip.heavy { border-color: var(--red-color, #f44336); }
+    .rating-chip.none { color: var(--fp-muted); }
+    .rated-count, .differ-note { color: var(--fp-muted); }
+    .differ-note { font-weight: 500; color: var(--warning-color, #ffa600); }
     .message { padding: 16px; color: var(--fp-muted); }
     .board {
       display: grid;
