@@ -1,0 +1,129 @@
+# Household Fair Play
+
+A Home Assistant integration and dashboard card for sharing household jobs the
+Fair Play way: each job is a card, and whoever
+holds a card owns the whole job.
+
+Owning a job means all three parts of it:
+
+- **Noticing:** knowing it needs doing.
+- **Planning:** sorting out what's needed before it's done.
+- **Doing:** actually doing it.
+
+The board has one column per person plus an **Unassigned** deck. You can drag
+cards between columns, edit them in a sheet that saves as you type, and make a
+new card or copy an existing one in one tap. Every open screen updates live, so
+two people can deal cards from their own phones at the same time.
+
+This is cards only. Scheduling and the wider house rhythm belong elsewhere.
+
+## What a card holds
+
+| Field | What it's for |
+| --- | --- |
+| Title | The job, in your own words |
+| Kind | Daily or weekly, or Project |
+| Held by | A person, or the unassigned deck |
+| Noticing | Short list of steps, one per line |
+| Planning | Short list of steps, one per line |
+| Doing | Short list of steps, one per line |
+| Minimum standard | What "done well enough" looks like, agreed together |
+| Notes | Anything else |
+
+There are no starter cards: you make your own.
+
+## Install
+
+1. In HACS, open the menu, choose **Custom repositories**, and add
+   `https://github.com/Snawboll/household-fair-play` as an **Integration**.
+2. Download **Household Fair Play** and restart Home Assistant.
+3. Go to **Settings > Devices & services > Add integration** and pick
+   **Household Fair Play**.
+4. Pick the people who share the jobs (their Home Assistant **person**
+   entities). Each person gets a column, in the order you pick them.
+5. Leave **Show Fair Play in the sidebar** on to get a full-page board in the
+   sidebar for every user.
+
+You can change the people later with **Configure** on the integration. Cards
+held by someone you remove go back to the unassigned deck.
+
+Everyone with a Home Assistant login can use the board, including non-admin
+users, so it works from the Companion app on each person's phone.
+
+## Add the card to a dashboard
+
+The integration loads the card for you, so there's no dashboard resource to
+add. Edit a dashboard, add a card, and search for **Fair Play cards**, or use
+YAML:
+
+```yaml
+type: custom:fair-play-card
+```
+
+Options:
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `title` | `Fair Play` | Heading on the card. `false` hides it. |
+| `show_unassigned` | `true` | Show the unassigned deck. |
+
+The card is full width in a sections view. On narrow screens the columns stack.
+
+## Using it
+
+- **Move a card:** drag it. With a mouse, drag from anywhere on the card. On a
+  touch screen, drag from the grip on its left edge, so the page still scrolls
+  normally. Or use the card's **⋮** menu: **Move to**, **Move up** and
+  **Move down**.
+- **Edit a card:** tap it. Changes save as you type. Close with **Done**, the
+  cross, a tap outside, or Escape.
+- **New card:** the **+** on a column makes a blank card there and opens it.
+- **Copy a card:** **Duplicate** in the card's menu or in the editor. The copy
+  goes just below the original and opens straight away.
+- **Delete a card:** **Delete** in the editor, then tap again to confirm.
+
+## Where the data lives
+
+Cards are stored in Home Assistant's own storage
+(`.storage/household_fair_play`), so they're included in Home Assistant
+backups. Nothing leaves your Home Assistant.
+
+## For developers
+
+### Websocket API
+
+All commands are open to any signed-in user.
+
+| Command | Fields | Returns |
+| --- | --- | --- |
+| `household_fair_play/subscribe` | | Sends `{people, cards}` now and after every change |
+| `household_fair_play/list` | | `{people, cards}` |
+| `household_fair_play/cards/create` | `owner`, any card field | `{card}` |
+| `household_fair_play/cards/update` | `card_id`, any card field | `{card}` |
+| `household_fair_play/cards/move` | `card_id`, `owner` (or `null`), `index` (optional) | `{card}` |
+| `household_fair_play/cards/duplicate` | `card_id` | `{card}` (the copy) |
+| `household_fair_play/cards/delete` | `card_id` | |
+
+Card fields: `title`, `card_type` (`regular` or `project`), `noticing`,
+`planning`, `doing` (lists of strings), `minimum_standard`, `notes`. A card
+also has `id`, `owner`, `position`, `created_at`, `updated_at` and
+`linked_jobs`.
+
+### Linking Doing to jobs (planned)
+
+`linked_jobs` is reserved for linking a card's Doing part to jobs in a jobs
+integration. It's always an empty list for now, nothing writes to it, and the
+API doesn't accept it yet. Any links stored there later are kept as they are.
+
+### Tests
+
+```sh
+pip install -r requirements_test.txt
+pytest
+
+npm ci
+npm test
+```
+
+The card is a single plain JavaScript file with no build step:
+`custom_components/household_fair_play/frontend/fair-play-card.js`.

@@ -1,0 +1,99 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+import {
+  UNASSIGNED,
+  applyMove,
+  buildColumns,
+  dropIndex,
+  initials,
+  personName,
+  stepCounts,
+  stepsToText,
+  textToSteps,
+  typeLabel,
+} from "../../custom_components/household_fair_play/frontend/fair-play-card.js";
+
+const people = ["person.alex", "person.sam"];
+const card = (id, owner, position, extra = {}) => ({ id, owner, position, ...extra });
+
+test("columns: one per person in order, then the unassigned deck", () => {
+  const columns = buildColumns(people, [
+    card("b", "person.sam", 1),
+    card("a", "person.sam", 0),
+    card("c", null, 0),
+    card("d", "person.gone", 0),
+  ]);
+  assert.deepEqual(
+    columns.map((c) => c.key),
+    ["person.alex", "person.sam", UNASSIGNED],
+  );
+  assert.deepEqual(columns[1].cards.map((c) => c.id), ["a", "b"]);
+  // A card held by someone no longer set up shows in the deck.
+  assert.deepEqual(columns[2].cards.map((c) => c.id), ["c", "d"]);
+});
+
+test("columns: the deck can be hidden", () => {
+  const columns = buildColumns(people, [], { showUnassigned: false });
+  assert.deepEqual(columns.map((c) => c.key), people);
+});
+
+test("applyMove: between columns renumbers both", () => {
+  const cards = [
+    card("a", "person.alex", 0),
+    card("b", "person.alex", 1),
+    card("c", "person.sam", 0),
+  ];
+  const next = applyMove(cards, people, "a", "person.sam", 0);
+  const cols = buildColumns(people, next);
+  assert.deepEqual(cols[0].cards.map((c) => [c.id, c.position]), [["b", 0]]);
+  assert.deepEqual(cols[1].cards.map((c) => [c.id, c.position]), [["a", 0], ["c", 1]]);
+  // The original list is untouched.
+  assert.equal(cards[0].owner, "person.alex");
+});
+
+test("applyMove: within a column and to the end", () => {
+  const cards = [card("a", null, 0), card("b", null, 1), card("c", null, 2)];
+  let next = applyMove(cards, people, "a", null, 2);
+  assert.deepEqual(buildColumns(people, next)[2].cards.map((c) => c.id), ["b", "c", "a"]);
+  next = applyMove(cards, people, "c", null, null);
+  assert.deepEqual(buildColumns(people, next)[2].cards.map((c) => c.id), ["a", "b", "c"]);
+  next = applyMove(cards, people, "b", null, 99);
+  assert.deepEqual(buildColumns(people, next)[2].cards.map((c) => c.id), ["a", "c", "b"]);
+});
+
+test("applyMove: unknown card leaves cards alone", () => {
+  const cards = [card("a", null, 0)];
+  assert.equal(applyMove(cards, people, "zzz", null, 0), cards);
+});
+
+test("dropIndex finds the gap under the pointer", () => {
+  const mids = [10, 30, 50];
+  assert.equal(dropIndex(mids, 0), 0);
+  assert.equal(dropIndex(mids, 20), 1);
+  assert.equal(dropIndex(mids, 49), 2);
+  assert.equal(dropIndex(mids, 80), 3);
+  assert.equal(dropIndex([], 5), 0);
+});
+
+test("steps round-trip through text, dropping blank lines", () => {
+  assert.deepEqual(textToSteps("  Check the bin \n\n Wheel it out\r\n"), ["Check the bin", "Wheel it out"]);
+  assert.equal(stepsToText(["One", "Two"]), "One\nTwo");
+  assert.equal(stepsToText(undefined), "");
+  assert.deepEqual(textToSteps(""), []);
+});
+
+test("stepCounts covers noticing, planning and doing", () => {
+  const counts = stepCounts({ noticing: ["a"], planning: [], doing: ["b", "c"] });
+  assert.deepEqual(counts.map((c) => [c.key, c.count]), [["noticing", 1], ["planning", 0], ["doing", 2]]);
+});
+
+test("names fall back sensibly", () => {
+  const hass = { states: { "person.alex": { attributes: { friendly_name: "Alex Example" } } } };
+  assert.equal(personName(hass, "person.alex"), "Alex Example");
+  assert.equal(personName(hass, "person.sam_jones"), "Sam jones");
+  assert.equal(personName(hass, null), "Unassigned");
+  assert.equal(initials("Alex Example"), "AE");
+  assert.equal(typeLabel("project"), "Project");
+  assert.equal(typeLabel("whatever"), "Daily or weekly");
+});

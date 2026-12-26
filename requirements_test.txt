@@ -1,0 +1,3 @@
+# Pinned so CI doesn't break when a test package releases a new version.
+# 0.13.316 tests against Home Assistant 2026.2.3 on Python 3.13.
+pytest-homeassistant-custom-component==0.13.316

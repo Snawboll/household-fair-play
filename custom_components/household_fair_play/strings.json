@@ -1,0 +1,35 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Fair Play",
+        "description": "Pick the people who share household jobs. Each person gets a column of cards, next to an unassigned deck.",
+        "data": {
+          "people": "People",
+          "show_in_sidebar": "Show Fair Play in the sidebar"
+        }
+      }
+    },
+    "error": {
+      "no_people": "Pick at least one person."
+    },
+    "abort": {
+      "single_instance_allowed": "Fair Play is already set up."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Fair Play",
+        "description": "Cards held by someone you remove go back to the unassigned deck.",
+        "data": {
+          "people": "People",
+          "show_in_sidebar": "Show Fair Play in the sidebar"
+        }
+      }
+    },
+    "error": {
+      "no_people": "Pick at least one person."
+    }
+  }
+}
