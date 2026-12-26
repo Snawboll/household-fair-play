@@ -203,3 +203,21 @@ async def test_frontend_and_sidebar_panel(hass: HomeAssistant) -> None:
 
         assert await hass.config_entries.async_unload(entry.entry_id)
         remove_js.assert_called_once()
+
+
+async def test_create_after_a_card(hass: HomeAssistant, setup_entry, hass_ws_client) -> None:
+    """The copy form saves the new card just below the one it copied."""
+    client = await hass_ws_client(hass)
+    first = (await _ws(client, type=f"{DOMAIN}/cards/create", owner=ALEX, title="A"))["result"]["card"]
+    await _ws(client, type=f"{DOMAIN}/cards/create", owner=ALEX, title="B")
+    msg = await _ws(
+        client, type=f"{DOMAIN}/cards/create", owner=ALEX, title="A (copy)", after=first["id"]
+    )
+    assert msg["success"], msg
+    titles = [c["title"] for c in (await _ws(client, type=f"{DOMAIN}/list"))["result"]["cards"]]
+    assert titles == ["A", "A (copy)", "B"]
+
+    # An unknown "after" just puts the card at the end.
+    msg = await _ws(client, type=f"{DOMAIN}/cards/create", owner=ALEX, title="C", after="nope")
+    assert msg["success"], msg
+    assert msg["result"]["card"]["position"] == 3

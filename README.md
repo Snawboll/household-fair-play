@@ -98,10 +98,13 @@ The card is full width in a sections view. On narrow screens the columns stack.
   normally. Or use the card's **⋮** menu: **Move to**, **Move up** and
   **Move down**.
 - **Edit a card:** tap it. Changes save as you type. Close with **Done**, the
-  cross, a tap outside, or Escape.
-- **New card:** the **+** on a column makes a blank card there and opens it.
-- **Copy a card:** **Duplicate** in the card's menu or in the editor. The copy
-  goes just below the original and opens straight away.
+  cross, a tap outside, Escape, or the phone's Back button.
+- **New card:** the **+** on a column opens a new card form for that column.
+  Nothing is saved until you press **Create**. **Cancel**, Escape or the
+  phone's Back button throws the form away.
+- **Copy a card:** **Duplicate** in the card's menu or in the editor opens the
+  same form, filled in from the original. The copy is saved only when you
+  press **Create**, and goes just below the original. Ratings aren't copied.
 - **Delete a card:** **Delete** in the editor, then tap again to confirm.
 
 ## Where the data lives
@@ -120,7 +123,7 @@ All commands are open to any signed-in user.
 | --- | --- | --- |
 | `household_fair_play/subscribe` | | Sends `{people, me, reveal_ratings, cards}` now and after every change |
 | `household_fair_play/list` | | `{people, me, reveal_ratings, cards}` |
-| `household_fair_play/cards/create` | `owner`, any card field | `{card}` |
+| `household_fair_play/cards/create` | `owner`, `after` (optional card id), any card field | `{card}` |
 | `household_fair_play/cards/update` | `card_id`, any card field | `{card}` |
 | `household_fair_play/cards/move` | `card_id`, `owner` (or `null`), `index` (optional) | `{card}` |
 | `household_fair_play/cards/duplicate` | `card_id` | `{card}` (the copy) |

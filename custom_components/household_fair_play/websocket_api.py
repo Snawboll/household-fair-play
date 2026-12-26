@@ -209,6 +209,8 @@ def ws_list(
     {
         vol.Required("type"): f"{DOMAIN}/cards/create",
         vol.Optional("owner"): _OWNER,
+        # Put the new card just after this one, if it's in the same column.
+        vol.Optional("after"): cv.string,
         **CARD_FIELDS,
     }
 )
@@ -221,8 +223,10 @@ def ws_create(
         return
     if not _check_owner(runtime, connection, msg):
         return
-    fields = _fields_from(msg, ("id", "type", "owner"))
-    card = _store(runtime).async_create(fields, owner=msg.get("owner"))
+    fields = _fields_from(msg, ("id", "type", "owner", "after"))
+    card = _store(runtime).async_create(
+        fields, owner=msg.get("owner"), after=msg.get("after")
+    )
     connection.send_result(msg["id"], _result_card(hass, runtime, connection, card))
 
 

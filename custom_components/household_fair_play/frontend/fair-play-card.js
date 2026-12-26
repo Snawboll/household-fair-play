@@ -12,7 +12,7 @@
  */
 
 const DOMAIN = "household_fair_play";
-const VERSION = "0.2.0";
+const VERSION = "0.3.0";
 
 export const UNASSIGNED = "__unassigned__";
 
@@ -142,6 +142,36 @@ export function ratingsDiffer(card, people) {
   return given.length > 1 && new Set(given).size > 1;
 }
 
+/** An empty card for the new card form. */
+export function blankCard(owner) {
+  return {
+    id: null,
+    owner: owner || null,
+    title: "",
+    card_type: "regular",
+    noticing: [],
+    planning: [],
+    doing: [],
+    minimum_standard: "",
+    notes: "",
+    ratings: {},
+  };
+}
+
+/** A filled-in form for copying a card: same job, no ratings, "(copy)" on the name. */
+export function draftCopy(card) {
+  return {
+    ...blankCard(card.owner),
+    title: `${card.title || "Untitled"} (copy)`.slice(0, 120),
+    card_type: card.card_type || "regular",
+    noticing: [...(card.noticing || [])],
+    planning: [...(card.planning || [])],
+    doing: [...(card.doing || [])],
+    minimum_standard: card.minimum_standard || "",
+    notes: card.notes || "",
+  };
+}
+
 export function typeLabel(cardType) {
   const found = CARD_TYPES.find((type) => type.key === cardType);
   return found ? found.label : CARD_TYPES[0].label;
@@ -195,6 +225,50 @@ function findScroller(start) {
     node = node.parentNode || node.host;
   }
   return document.scrollingElement || document.documentElement;
+}
+
+/**
+ * Give an open sheet or menu its own browser history entry, so the phone's
+ * Back button closes it instead of leaving the page behind it.
+ *
+ * onBack runs when Back is pressed. release() takes the entry away again when
+ * the sheet closes some other way, and resolves once the browser has done so.
+ */
+export function pushBackLayer(onBack, win = typeof window !== "undefined" ? window : undefined) {
+  if (!win || !win.history || !win.history.pushState) {
+    return { release: () => Promise.resolve() };
+  }
+  const token = `fp-${Math.random().toString(36).slice(2)}`;
+  const base = win.history.state && typeof win.history.state === "object" ? win.history.state : {};
+  win.history.pushState({ ...base, fairPlayLayer: token }, "");
+  let active = true;
+  const onPop = (ev) => {
+    const state = ev.state;
+    if (state && state.fairPlayLayer === token) return;
+    active = false;
+    win.removeEventListener("popstate", onPop);
+    onBack();
+  };
+  win.addEventListener("popstate", onPop);
+  return {
+    release() {
+      if (!active) return Promise.resolve();
+      active = false;
+      win.removeEventListener("popstate", onPop);
+      const state = win.history.state;
+      if (!state || state.fairPlayLayer !== token) return Promise.resolve();
+      return new Promise((resolve) => {
+        const done = () => {
+          win.removeEventListener("popstate", done);
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(done, 400);
+        win.addEventListener("popstate", done);
+        win.history.back();
+      });
+    },
+  };
 }
 
 const THEME = `
@@ -266,8 +340,8 @@ if (typeof HTMLElement !== "undefined" && typeof customElements !== "undefined")
             {
               class: `item${item.danger ? " danger" : ""}`,
               role: "menuitem",
-              onclick: () => {
-                this.close();
+              onclick: async () => {
+                await this.close();
                 item.action();
               },
             },
@@ -323,16 +397,22 @@ if (typeof HTMLElement !== "undefined" && typeof customElements !== "undefined")
       list.style.top = `${top}px`;
       const first = list.querySelector("button");
       if (first) first.focus({ preventScroll: true });
+      this._layer = pushBackLayer(() => this._remove());
       setTimeout(() => {
         document.addEventListener("pointerdown", this._onOutside, true);
         document.addEventListener("keydown", this._onKey, true);
       });
     }
 
-    close() {
+    _remove() {
       document.removeEventListener("pointerdown", this._onOutside, true);
       document.removeEventListener("keydown", this._onKey, true);
       this.remove();
+    }
+
+    async close() {
+      this._remove();
+      if (this._layer) await this._layer.release();
     }
   }
 
@@ -356,14 +436,22 @@ if (typeof HTMLElement !== "undefined" && typeof customElements !== "undefined")
 
     /**
      * board: the <fair-play-card> that opened this (gives callWS, people, names)
-     * card: the card to edit
+     * card: the card to edit, or for a new card the draft to start from
+     * mode: "edit" saves as you type; "create" saves nothing until Create
+     * after: for a new copy, the card it goes after
      */
-    open(board, card, { focusTitle = false } = {}) {
+    open(board, card, { focusTitle = false, mode = "edit", after = null } = {}) {
       this.board = board;
       this.card = card;
+      this.mode = mode;
+      this._after = after;
+      this._draftOwner = card.owner || null;
+      this._draftType = card.card_type || "regular";
+      this._draftRating = "";
       this._build();
       document.body.append(this);
       document.addEventListener("keydown", this._onKey, true);
+      this._layer = pushBackLayer(() => this._closedByBack());
       requestAnimationFrame(() => {
         const title = this._fields.title;
         if (focusTitle && title) {
@@ -473,16 +561,40 @@ if (typeof HTMLElement !== "undefined" && typeof customElements !== "undefined")
         field("notes", h("textarea", { rows: 3, value: card.notes || "" })),
       );
 
+      const creating = this.mode === "create";
       this._status = h("span", { class: "status", "aria-live": "polite" }, "");
       this._deleteButton = h(
         "button",
         { class: "text-btn danger", type: "button", onclick: () => this._delete() },
         "Delete",
       );
+      const footer = creating
+        ? [
+            h("button", { class: "text-btn cancel", type: "button", onclick: () => this.close() }, "Cancel"),
+            this._status,
+            h("button", { class: "done create", type: "button", onclick: () => this._create() }, "Create"),
+          ]
+        : [
+            this._deleteButton,
+            h(
+              "button",
+              { class: "text-btn", type: "button", onclick: () => this._duplicate() },
+              icon("mdi:content-copy"),
+              "Duplicate",
+            ),
+            this._status,
+            h("button", { class: "done", type: "button", onclick: () => this.close() }, "Done"),
+          ];
 
       const sheet = h(
         "div",
-        { class: "sheet", role: "dialog", "aria-modal": "true", "aria-label": "Edit card" },
+        {
+          class: `sheet${creating ? " creating" : ""}`,
+          role: "dialog",
+          "aria-modal": "true",
+          "aria-label": creating ? "New card" : "Edit card",
+        },
+        creating ? h("div", { class: "kicker" }, this._after ? "Copy of a card" : "New card") : null,
         h(
           "div",
           { class: "head" },
@@ -516,24 +628,16 @@ if (typeof HTMLElement !== "undefined" && typeof customElements !== "undefined")
           minimum,
           notes,
         ),
-        h(
-          "div",
-          { class: "foot" },
-          this._deleteButton,
-          h(
-            "button",
-            { class: "text-btn", type: "button", onclick: () => this._duplicate() },
-            icon("mdi:content-copy"),
-            "Duplicate",
-          ),
-          this._status,
-          h("button", { class: "done", type: "button", onclick: () => this.close() }, "Done"),
-        ),
+        h("div", { class: "foot" }, footer),
       );
 
+      // A tap outside closes an existing card, which is already saved. It
+      // doesn't throw away a new card's form: that takes Cancel or Back.
       const backdrop = h("div", {
         class: "backdrop",
-        onclick: () => this.close(),
+        onclick: () => {
+          if (!creating) this.close();
+        },
       });
 
       this.shadowRoot.replaceChildren(h("style", {}, THEME + EDITOR_CSS), backdrop, sheet);
@@ -543,6 +647,10 @@ if (typeof HTMLElement !== "undefined" && typeof customElements !== "undefined")
       this._typeButtons.forEach((button, i) => {
         button.setAttribute("aria-pressed", String(CARD_TYPES[i].key === key));
       });
+      if (this.mode === "create") {
+        this._draftType = key;
+        return;
+      }
       this._pending.card_type = key;
       this._schedule(0);
     }
@@ -554,6 +662,11 @@ if (typeof HTMLElement !== "undefined" && typeof customElements !== "undefined")
       if (el.tagName === "TEXTAREA") {
         el.rows = Math.max(name === "notes" ? 3 : 2, el.value.split("\n").length + 1);
       }
+      if (this.mode === "create") {
+        delete this._pending[name];
+        if (name === "title") this._fields.title.classList.remove("missing");
+        return;
+      }
       this._schedule(600);
     }
 
@@ -564,6 +677,7 @@ if (typeof HTMLElement !== "undefined" && typeof customElements !== "undefined")
     }
 
     async flush() {
+      if (this.mode === "create") return;
       clearTimeout(this._timer);
       this._timer = null;
       const changes = this._pending;
@@ -592,8 +706,12 @@ if (typeof HTMLElement !== "undefined" && typeof customElements !== "undefined")
     }
 
     async _move(key) {
-      await this.flush();
       const owner = ownerFromKey(key);
+      if (this.mode === "create") {
+        this._draftOwner = owner;
+        return;
+      }
+      await this.flush();
       try {
         const result = await this.board.moveCard(this.card.id, owner, null);
         if (result && result.card) this.card = result.card;
@@ -604,6 +722,10 @@ if (typeof HTMLElement !== "undefined" && typeof customElements !== "undefined")
     }
 
     async _rate(value) {
+      if (this.mode === "create") {
+        this._draftRating = value;
+        return;
+      }
       try {
         const result = await this.board.rateCard(this.card.id, value || null);
         if (result && result.card) this.card = result.card;
@@ -616,10 +738,46 @@ if (typeof HTMLElement !== "undefined" && typeof customElements !== "undefined")
 
     async _duplicate() {
       await this.flush();
-      const copy = await this.board.duplicateCard(this.card.id);
-      if (copy) {
-        this.close(false);
-        this.board.openEditor(copy, { focusTitle: true });
+      const original = this.card;
+      await this.close(false);
+      this.board.openDuplicate(original);
+    }
+
+    /** The new card's fields, read from the form. */
+    draftFields() {
+      const fields = {
+        title: this._fields.title.value.trim(),
+        card_type: this._draftType,
+        minimum_standard: this._fields.minimum_standard.value.trim(),
+        notes: this._fields.notes.value.trim(),
+      };
+      for (const section of SECTIONS) fields[section.key] = textToSteps(this._fields[section.key].value);
+      return fields;
+    }
+
+    async _create() {
+      if (this._creating) return;
+      const fields = this.draftFields();
+      if (!fields.title) {
+        this._fields.title.classList.add("missing");
+        this._fields.title.placeholder = "Give the job a name first";
+        this._fields.title.focus();
+        return;
+      }
+      this._creating = true;
+      this._setStatus("Saving…");
+      const message = { type: `${DOMAIN}/cards/create`, owner: this._draftOwner, ...fields };
+      if (this._after) message.after = this._after;
+      try {
+        const result = await this.board.callWS(message);
+        if (this._draftRating && result && result.card) {
+          await this.board.rateCard(result.card.id, this._draftRating).catch(() => {});
+        }
+        await this.close(false);
+      } catch (err) {
+        this._creating = false;
+        this._setStatus("Couldn't save");
+        this.board.toast(`Couldn't make the card: ${(err && err.message) || "unknown error"}`);
       }
     }
 
@@ -646,6 +804,7 @@ if (typeof HTMLElement !== "undefined" && typeof customElements !== "undefined")
 
     /** Take in changes made elsewhere, without touching what's being typed. */
     sync(card) {
+      if (this.mode === "create") return;
       if (!card) {
         this.board.toast("That card was deleted on another screen.");
         this.close(false);
@@ -673,7 +832,20 @@ if (typeof HTMLElement !== "undefined" && typeof customElements !== "undefined")
       }
     }
 
-    close(save = true) {
+    /** Close the sheet. An existing card saves what's left; a new one is dropped. */
+    async close(save = true) {
+      this._teardown(save);
+      if (this._layer) await this._layer.release();
+    }
+
+    _closedByBack() {
+      this._layer = null;
+      this._teardown(true);
+    }
+
+    _teardown(save) {
+      if (this._closed) return;
+      this._closed = true;
       document.removeEventListener("keydown", this._onKey, true);
       if (save) this.flush();
       if (this.board && this.board._editor === this) this.board._editor = null;
@@ -722,6 +894,16 @@ if (typeof HTMLElement !== "undefined" && typeof customElements !== "undefined")
       padding: 12px 8px 8px 16px;
       border-bottom: 1px solid var(--fp-line);
     }
+    .kicker {
+      padding: 12px 16px 0;
+      font-size: 0.8rem;
+      font-weight: 500;
+      color: var(--fp-accent);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .creating .head { padding-top: 2px; }
+    .title.missing::placeholder { color: var(--error-color, #db4437); }
     .title {
       flex: 1;
       min-width: 0;
@@ -1010,23 +1192,14 @@ if (typeof HTMLElement !== "undefined" && typeof customElements !== "undefined")
       }
     }
 
-    async createCard(owner) {
-      try {
-        const result = await this.callWS({ type: `${DOMAIN}/cards/create`, owner });
-        this.openEditor(result.card, { focusTitle: true });
-      } catch (err) {
-        this.toast(`Couldn't make a card: ${(err && err.message) || "unknown error"}`);
-      }
+    /** Open an empty form for a new card in a column. Nothing is saved until Create. */
+    createCard(owner) {
+      this.openEditor(blankCard(owner), { mode: "create", focusTitle: true });
     }
 
-    async duplicateCard(cardId) {
-      try {
-        const result = await this.callWS({ type: `${DOMAIN}/cards/duplicate`, card_id: cardId });
-        return result.card;
-      } catch (err) {
-        this.toast(`Couldn't duplicate the card: ${(err && err.message) || "unknown error"}`);
-        return null;
-      }
+    /** Open a form filled in from ``card``. The copy is saved only on Create. */
+    openDuplicate(card) {
+      this.openEditor(draftCopy(card), { mode: "create", after: card.id, focusTitle: true });
     }
 
     async deleteCard(cardId) {
@@ -1037,8 +1210,8 @@ if (typeof HTMLElement !== "undefined" && typeof customElements !== "undefined")
       }
     }
 
-    openEditor(card, options = {}) {
-      if (this._editor) this._editor.close();
+    async openEditor(card, options = {}) {
+      if (this._editor) await this._editor.close();
       const editor = document.createElement("fair-play-editor");
       this._editor = editor;
       editor.open(this, card, options);
@@ -1316,10 +1489,7 @@ if (typeof HTMLElement !== "undefined" && typeof customElements !== "undefined")
       items.push({
         label: "Duplicate",
         icon: "mdi:content-copy",
-        action: async () => {
-          const copy = await this.duplicateCard(card.id);
-          if (copy) this.openEditor(copy, { focusTitle: true });
-        },
+        action: () => this.openDuplicate(card),
       });
       document.createElement("fair-play-menu").open(anchor, items);
     }

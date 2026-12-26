@@ -24,7 +24,7 @@ const hass = {
   callWS: async (m) => {
     calls.push(m);
     const t = m.type.split("/").slice(1).join("/");
-    if (t === "cards/create") { const c = { id: "c" + ++n, title: m.title || "", card_type: "regular", owner: m.owner ?? null, position: cards.filter(x => x.owner === (m.owner ?? null)).length, noticing: [], planning: [], doing: [], minimum_standard: "", notes: "", linked_jobs: [] }; cards.push(c); push(); return { card: structuredClone(c) }; }
+    if (t === "cards/create") { const { type: _t, after: _a, ...fields } = m; const c = { card_type: "regular", noticing: [], planning: [], doing: [], minimum_standard: "", notes: "", linked_jobs: [], ...fields, id: "c" + ++n, title: m.title || "", owner: m.owner ?? null, position: cards.filter(x => x.owner === (m.owner ?? null)).length }; cards.push(c); push(); return { card: structuredClone(c) }; }
     if (t === "cards/update") { const c = cards.find(x => x.id === m.card_id); for (const [k, v] of Object.entries(m)) if (!["type","id","card_id"].includes(k)) c[k] = v; push(); return { card: structuredClone(c) }; }
     if (t === "cards/move") { cards = applyMove(cards, people, m.card_id, m.owner, m.index); push(); return { card: cards.find(x => x.id === m.card_id) }; }
     if (t === "cards/duplicate") { const o = cards.find(x => x.id === m.card_id); const c = { ...structuredClone(o), id: "c" + ++n, title: o.title + " (copy)" }; cards.push(c); push(); return { card: c }; }
@@ -42,19 +42,47 @@ const sr = el.shadowRoot;
 const assert = (c, m) => nodeAssert.ok(c, m);
 assert(sr.querySelectorAll(".column").length === 3, "three columns");
 assert(sr.querySelector(".column .name").textContent.includes("Alex") && sr.querySelector(".me"), "Alex column marked as you");
-// Create in Sam's column via +
+// + opens an empty form; nothing is saved until Create
 sr.querySelectorAll(".add-btn")[1].click();
 await sleep(20);
 let editor = document.querySelector("fair-play-editor");
-assert(editor, "editor opened on new card");
-const esr = editor.shadowRoot;
-const title = esr.querySelector("input.title");
+assert(editor && editor.mode === "create", "+ opens the new card form");
+let esr = editor.shadowRoot;
+assert(esr.querySelector(".create") && !esr.querySelector(".danger"), "form has Create, not Delete");
+assert(esr.querySelector("select.owner").value === "person.sam", "form starts in the column you tapped");
+let title = esr.querySelector("input.title");
 title.value = "Bins"; title.dispatchEvent(new w.Event("input"));
-const doing = esr.querySelector(".doing textarea");
+let doing = esr.querySelector(".doing textarea");
 doing.value = "Wheel out\n\nBring back\n"; doing.dispatchEvent(new w.Event("input"));
 await sleep(700);
+assert(cards.length === 0 && !calls.length, "typing in the new card form saves nothing");
+esr.querySelector(".backdrop").click(); await sleep(10);
+assert(document.querySelector("fair-play-editor"), "a tap outside doesn't throw the form away");
+esr.querySelector(".cancel").click(); await sleep(20);
+assert(!document.querySelector("fair-play-editor") && cards.length === 0, "Cancel discards the new card");
+
+sr.querySelectorAll(".add-btn")[1].click(); await sleep(20);
+editor = document.querySelector("fair-play-editor"); esr = editor.shadowRoot;
+esr.querySelector(".create").click(); await sleep(10);
+assert(cards.length === 0 && esr.querySelector("input.title").classList.contains("missing"), "Create needs a name");
+title = esr.querySelector("input.title");
+title.value = "Bins"; title.dispatchEvent(new w.Event("input"));
+doing = esr.querySelector(".doing textarea");
+doing.value = "Wheel out\n\nBring back\n"; doing.dispatchEvent(new w.Event("input"));
+esr.querySelector(".create").click(); await sleep(20);
+const created = calls.find((c) => c.type.endsWith("cards/create"));
+assert(created && created.owner === "person.sam" && created.title === "Bins" && JSON.stringify(created.doing) === '["Wheel out","Bring back"]', "Create saves the form: " + JSON.stringify(created));
+assert(cards.length === 1 && !document.querySelector("fair-play-editor"), "Create saves one card and closes");
+
+// Editing an existing card still saves as you type
+sr.querySelector(".fp-card").click(); await sleep(20);
+editor = document.querySelector("fair-play-editor"); esr = editor.shadowRoot;
+assert(editor.mode === "edit", "tapping a card opens it for editing");
+const notesBox = esr.querySelectorAll("textarea")[3];
+notesBox.value = "Tuesday night"; notesBox.dispatchEvent(new w.Event("input"));
+await sleep(700);
 const upd = calls.filter(c => c.type.endsWith("update")).pop();
-assert(upd && upd.title === "Bins" && JSON.stringify(upd.doing) === '["Wheel out","Bring back"]', "autosave sends title and steps");
+assert(upd && upd.notes === "Tuesday night", "autosave sends changes");
 // Project type
 esr.querySelectorAll(".seg")[1].click(); await sleep(20);
 assert(cards[0].card_type === "project", "type toggle saves");
@@ -73,12 +101,21 @@ const items = [...menu.shadowRoot.querySelectorAll(".item")].map(b => b.textCont
 assert(items.includes("Move to Alex") && items.includes("Move to Sam") && items.includes("Duplicate"), "menu items: " + items.join(", "));
 [...menu.shadowRoot.querySelectorAll(".item")].find(b => b.textContent === "Move to Alex").click(); await sleep(20);
 assert(cards[0].owner === "person.alex", "menu moves to Alex");
-// Duplicate via menu opens editor on copy
+// Duplicate opens a filled-in form; the copy is saved only on Create
 sr.querySelector(".fp-card .menu-btn").click(); await sleep(10);
 menu = document.querySelector("fair-play-menu");
 [...menu.shadowRoot.querySelectorAll(".item")].find(b => b.textContent === "Duplicate").click(); await sleep(30);
 editor = document.querySelector("fair-play-editor");
-assert(editor && editor.shadowRoot.querySelector("input.title").value === "Bins (copy)", "duplicate opens copy");
+assert(editor && editor.mode === "create" && editor.shadowRoot.querySelector("input.title").value === "Bins (copy)", "duplicate opens a filled-in form");
+assert(editor.shadowRoot.querySelector(".doing textarea").value === "Wheel out\nBring back", "copy keeps the steps");
+assert(cards.length === 1, "nothing saved yet");
+editor.shadowRoot.querySelector(".create").click(); await sleep(20);
+const copyCall = calls.filter((c) => c.type.endsWith("cards/create")).pop();
+assert(copyCall.after === cards[0].id && copyCall.title === "Bins (copy)", "the copy goes after the original");
+assert(cards.length === 2, "copy saved on Create");
+// open the copy for editing
+[...sr.querySelectorAll(".fp-card")].find((c) => c.querySelector(".title").textContent === "Bins (copy)").click(); await sleep(20);
+editor = document.querySelector("fair-play-editor");
 // remote change syncs into open editor (not focused field)
 const copyId = editor.cardId;
 await hass.callWS({ type: "household_fair_play/cards/update", card_id: copyId, notes: "From other phone" }); await sleep(10);

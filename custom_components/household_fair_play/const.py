@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "household_fair_play"
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 
 STORAGE_KEY = DOMAIN
 STORAGE_VERSION = 1
