@@ -42,6 +42,16 @@ class CardNotFound(KeyError):
     """Raised when a card id is not in the store."""
 
 
+class JobTaken(ValueError):
+    """Raised when a job is already linked to another card."""
+
+    def __init__(self, job_id: str, card: dict[str, Any]) -> None:
+        """Name the job and the card that holds it."""
+        super().__init__(job_id)
+        self.job_id = job_id
+        self.card = card
+
+
 def _clean_text(value: Any, limit: int) -> str:
     if value is None:
         return ""
@@ -86,10 +96,13 @@ def normalise_card(raw: dict[str, Any]) -> dict[str, Any]:
     }
     for field in EDITABLE_FIELDS:
         card[field] = _clean_field(field, raw.get(field))
-    # Reserved for linking Doing to jobs in another integration later.
-    # Nothing writes to it yet; stored links are kept as they are.
+    # Ids of the jobs (from the Jobs integration) that this card holds.
     linked = raw.get("linked_jobs")
-    card["linked_jobs"] = list(linked) if isinstance(linked, list) else []
+    card["linked_jobs"] = (
+        list(dict.fromkeys(str(job) for job in linked if job))
+        if isinstance(linked, list)
+        else []
+    )
     # Each person's private rating of how heavy the card is, keyed by person.
     ratings = raw.get("ratings")
     card["ratings"] = (
@@ -282,6 +295,36 @@ class FairPlayStore:
                 card["ratings"].pop(person, None)
             else:
                 card["ratings"][person] = rating
+            self._changed()
+        return copy.deepcopy(card)
+
+    def card_for_job(self, job_id: str) -> dict[str, Any] | None:
+        """Return the card a job is linked to, if any."""
+        for card in self._cards.values():
+            if job_id in card["linked_jobs"]:
+                return card
+        return None
+
+    def linked_job_ids(self) -> dict[str, str]:
+        """Map every linked job id to its card's id."""
+        return {
+            job_id: card["id"]
+            for card in self._cards.values()
+            for job_id in card["linked_jobs"]
+        }
+
+    @callback
+    def async_link_jobs(self, card_id: str, job_ids: list[str]) -> dict[str, Any]:
+        """Set the jobs a card holds. A job can only be on one card."""
+        card = self._get(card_id)
+        wanted = list(dict.fromkeys(str(job) for job in job_ids if job))
+        for job_id in wanted:
+            other = self.card_for_job(job_id)
+            if other is not None and other["id"] != card_id:
+                raise JobTaken(job_id, copy.deepcopy(other))
+        if card["linked_jobs"] != wanted:
+            card["linked_jobs"] = wanted
+            card["updated_at"] = dt_util.utcnow().isoformat()
             self._changed()
         return copy.deepcopy(card)
 

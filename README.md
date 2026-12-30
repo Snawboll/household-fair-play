@@ -32,6 +32,31 @@ This is cards only. Scheduling and the wider house rhythm belong elsewhere.
 
 There are no starter cards: you make your own.
 
+## Linking jobs
+
+If you use the Household Management (Jobs) integration, a card can hold the
+jobs that make up its Doing part.
+
+- **Link jobs:** in a card's editor, tap **Link jobs**, search, and tick jobs.
+  They're grouped by room. A job can only be on one card, so a job that's
+  already on another card shows that card's name and can't be ticked.
+- **Chips:** linked jobs show as chips on the card and in its editor. An
+  overdue job is flagged, and the card says how many are overdue. Tap a chip
+  to open the job in Jobs. With an older Jobs card, it opens the job's details
+  in Home Assistant instead.
+- **Unlinked:** the **Unlinked** button at the top of the board lists the jobs
+  that aren't on any card yet, by room.
+
+Whoever holds a card owns its jobs. Linking a job to a dealt card, or dealing a
+card to someone, sets each linked job's owner in Jobs to that person, through
+Jobs' `update_job` action. If someone changes a linked job's owner in Jobs,
+Fair Play sets it back, so the card is the one place to change it. A card in
+the unassigned deck leaves its jobs' owners as they are.
+
+Copying a card doesn't copy its linked jobs. Fair Play only stores each job's
+id and reads everything else from Jobs' documented API (version 1); Jobs
+doesn't know about Fair Play.
+
 ## Rating cards privately
 
 Each person can rate every card **Light**, **Medium** or **Heavy**: how heavy
@@ -130,23 +155,18 @@ All commands are open to any signed-in user.
 | `household_fair_play/cards/delete` | `card_id` | |
 | `household_fair_play/cards/rate` | `card_id`, `rating` (`light`, `medium`, `heavy` or `null`) | `{card}` |
 | `household_fair_play/board/reveal` | `reveal` (true or false) | `{reveal_ratings}` |
+| `household_fair_play/cards/link_jobs` | `card_id`, `job_ids` (the card's whole list) | `{card}` |
 
 Card fields: `title`, `card_type` (`regular` or `project`), `noticing`,
 `planning`, `doing` (lists of strings), `minimum_standard`, `notes`. A card
 also has `id`, `owner`, `position`, `created_at`, `updated_at`,
-`linked_jobs`, `ratings` and `rated_count`.
+`linked_jobs` (job ids from Jobs), `ratings` and `rated_count`.
 
 `me` is the person on the board linked to the Home Assistant user making the
 call, or `null`. A rating is always saved as that person's: the API takes no
 person from the caller. Every answer and update shows only the caller's own
 rating in `ratings` unless `reveal_ratings` is on, while `rated_count` always
 says how many people have rated.
-
-### Linking Doing to jobs (planned)
-
-`linked_jobs` is reserved for linking a card's Doing part to jobs in a jobs
-integration. It's always an empty list for now, nothing writes to it, and the
-API doesn't accept it yet. Any links stored there later are kept as they are.
 
 ### Tests
 

@@ -30,12 +30,16 @@ from .const import (
     RATINGS,
     SECTIONS,
 )
-from .store import CardNotFound, FairPlayStore
+from . import jobs
+from .store import CardNotFound, FairPlayStore, JobTaken
 
 ERR_NOT_LOADED = "not_loaded"
 ERR_NOT_FOUND = "not_found"
 ERR_UNKNOWN_PERSON = "unknown_person"
 ERR_NOT_ON_BOARD = "not_on_board"
+ERR_JOB_TAKEN = "job_taken"
+ERR_UNKNOWN_JOB = "unknown_job"
+ERR_JOBS_UNAVAILABLE = "jobs_unavailable"
 
 _STEPS = vol.All(
     [vol.All(cv.string, vol.Length(max=MAX_STEP_LENGTH))],
@@ -68,6 +72,7 @@ def async_register(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_delete)
     websocket_api.async_register_command(hass, ws_rate)
     websocket_api.async_register_command(hass, ws_reveal)
+    websocket_api.async_register_command(hass, ws_link_jobs)
 
 
 def _runtime(hass: HomeAssistant) -> Any:
@@ -278,6 +283,16 @@ def ws_move(
         connection.send_error(msg["id"], ERR_NOT_FOUND, "Card not found")
         return
     connection.send_result(msg["id"], _result_card(hass, runtime, connection, card))
+    # The card's holder owns its jobs, so dealing a card hands its jobs over.
+    _push_owner(hass, card)
+
+
+def _push_owner(hass: HomeAssistant, card: dict[str, Any]) -> None:
+    if card["owner"] and card["linked_jobs"]:
+        hass.async_create_task(
+            jobs.async_push_owner(hass, card["owner"], card["linked_jobs"]),
+            f"{DOMAIN}_owner",
+        )
 
 
 @websocket_api.websocket_command(
@@ -367,3 +382,54 @@ def ws_reveal(
         return
     _store(runtime).async_set_reveal(msg["reveal"])
     connection.send_result(msg["id"], {"reveal_ratings": runtime.store.reveal_ratings})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/cards/link_jobs",
+        vol.Required("card_id"): cv.string,
+        vol.Required("job_ids"): vol.All([cv.string], vol.Length(max=200)),
+    }
+)
+@websocket_api.async_response
+async def ws_link_jobs(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict
+) -> None:
+    """Set the jobs a card holds, then hand them to the card's holder."""
+    if (runtime := _check_loaded(hass, connection, msg)) is None:
+        return
+    job_ids = list(dict.fromkeys(msg["job_ids"]))
+    if job_ids:
+        if not jobs.jobs_available(hass):
+            connection.send_error(
+                msg["id"], ERR_JOBS_UNAVAILABLE, "The Jobs integration isn't loaded"
+            )
+            return
+        known = jobs.async_jobs(hass)
+        # Jobs already on this card stay linkable even if Jobs can't see
+        # them right now, so a hiccup in Jobs never drops a link.
+        try:
+            current = set(_store(runtime).get(msg["card_id"])["linked_jobs"])
+        except CardNotFound:
+            connection.send_error(msg["id"], ERR_NOT_FOUND, "Card not found")
+            return
+        unknown = [job for job in job_ids if job not in known and job not in current]
+        if unknown:
+            connection.send_error(
+                msg["id"], ERR_UNKNOWN_JOB, f"No such job: {', '.join(unknown)}"
+            )
+            return
+    try:
+        card = _store(runtime).async_link_jobs(msg["card_id"], job_ids)
+    except CardNotFound:
+        connection.send_error(msg["id"], ERR_NOT_FOUND, "Card not found")
+        return
+    except JobTaken as err:
+        title = err.card.get("title") or "another card"
+        connection.send_error(
+            msg["id"], ERR_JOB_TAKEN, f"That job is already on {title}"
+        )
+        return
+    connection.send_result(msg["id"], _result_card(hass, runtime, connection, card))
+    if card["owner"]:
+        await jobs.async_push_owner(hass, card["owner"], card["linked_jobs"])

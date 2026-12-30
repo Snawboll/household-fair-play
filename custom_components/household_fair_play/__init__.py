@@ -14,9 +14,10 @@ from pathlib import Path
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 import homeassistant.helpers.config_validation as cv
+from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.typing import ConfigType
 
-from . import websocket_api
+from . import jobs, websocket_api
 from .const import (
     CARD_FILENAME,
     CONF_PEOPLE,
@@ -97,8 +98,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         _LOGGER.info("Moved %s card(s) of removed people to the unassigned deck", moved)
     hass.data[DOMAIN] = FairPlayRuntime(store, people)
 
+    runtime = hass.data[DOMAIN]
+
     await _async_register_frontend(hass)
     _async_update_panel(hass, _show_in_sidebar(entry))
+
+    # Once everything has loaded, make linked jobs' owners match their cards,
+    # then keep them that way.
+    async def _start_jobs_link(_hass: HomeAssistant) -> None:
+        if hass.data.get(DOMAIN) is not runtime:
+            return
+        await jobs.async_reconcile(hass, runtime)
+        entry.async_on_unload(jobs.async_watch_owners(hass, runtime))
+
+    entry.async_on_unload(async_at_started(hass, _start_jobs_link))
 
     entry.async_on_unload(entry.add_update_listener(_async_options_updated))
     return True

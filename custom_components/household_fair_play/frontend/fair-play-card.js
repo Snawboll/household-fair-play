@@ -12,7 +12,7 @@
  */
 
 const DOMAIN = "household_fair_play";
-const VERSION = "0.3.0";
+const VERSION = "0.4.0";
 
 export const UNASSIGNED = "__unassigned__";
 
@@ -142,6 +142,103 @@ export function ratingsDiffer(card, people) {
   return given.length > 1 && new Set(given).size > 1;
 }
 
+/* ----- Jobs integration (household_management), its documented API v1 ----- */
+
+const JOBS_PLATFORM = "household_management";
+
+/**
+ * Every job the Jobs integration has, read from its job sensors. They're found
+ * by platform in the entity registry, never by entity id.
+ */
+export function jobEntityIds(hass) {
+  if (!hass || !hass.states) return [];
+  const entities = hass.entities;
+  return entities
+    ? Object.keys(entities).filter(
+        (id) => id.startsWith("sensor.") && entities[id] && entities[id].platform === JOBS_PLATFORM,
+      )
+    : Object.keys(hass.states).filter((id) => id.startsWith("sensor."));
+}
+
+export function jobsFromHass(hass, ids = jobEntityIds(hass)) {
+  if (!hass || !hass.states) return [];
+  const jobs = [];
+  for (const entityId of ids) {
+    const state = hass.states[entityId];
+    const attrs = (state && state.attributes) || {};
+    if (!attrs.job_id || !("kind" in attrs)) continue;
+    jobs.push({
+      job_id: String(attrs.job_id),
+      entity_id: entityId,
+      name: attrs.friendly_name || entityId,
+      room: attrs.room || "",
+      owner: attrs.owner || null,
+      overdue: !!attrs.overdue,
+      state: state.state,
+      kind: attrs.kind,
+    });
+  }
+  jobs.sort((a, b) => (a.room || "~").localeCompare(b.room || "~") || a.name.localeCompare(b.name));
+  return jobs;
+}
+
+/** Which card each linked job is on: job id to card. */
+export function jobCardMap(cards) {
+  const map = new Map();
+  for (const card of cards) {
+    for (const jobId of card.linked_jobs || []) map.set(jobId, card);
+  }
+  return map;
+}
+
+/** Jobs on no card. */
+export function unlinkedJobs(jobs, cards) {
+  const linked = jobCardMap(cards);
+  return jobs.filter((job) => !linked.has(job.job_id));
+}
+
+/** Group jobs by room, rooms in order, jobs with no room last. */
+export function groupByRoom(jobs) {
+  const groups = new Map();
+  for (const job of jobs) {
+    const room = job.room || "No room";
+    if (!groups.has(room)) groups.set(room, []);
+    groups.get(room).push(job);
+  }
+  return [...groups.entries()].map(([room, items]) => ({ room, jobs: items }));
+}
+
+/** Jobs whose name or room has every word typed. */
+export function filterJobs(jobs, query) {
+  const words = String(query || "").toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return jobs;
+  return jobs.filter((job) => {
+    const text = `${job.name} ${job.room}`.toLowerCase();
+    return words.every((word) => text.includes(word));
+  });
+}
+
+/**
+ * Open a job's details: the Jobs tab's own sheet when its card API v1 is
+ * there, otherwise Home Assistant's details for the job's sensor.
+ */
+export async function openJob(hass, job, from) {
+  const tile = typeof customElements !== "undefined" ? customElements.get("household-job-tile") : undefined;
+  const ok = tile && Math.floor(Number(tile.apiVersion)) === 1 && typeof tile.openJob === "function";
+  if (ok) {
+    try {
+      if (await tile.openJob(hass, job.job_id)) return;
+    } catch (err) {
+      // fall through to the entity's details
+    }
+  }
+  if (from && job.entity_id) {
+    from.dispatchEvent(
+      new CustomEvent("hass-more-info", { detail: { entityId: job.entity_id }, bubbles: true, composed: true }),
+    );
+  }
+}
+
 /** An empty card for the new card form. */
 export function blankCard(owner) {
   return {
@@ -155,6 +252,7 @@ export function blankCard(owner) {
     minimum_standard: "",
     notes: "",
     ratings: {},
+    linked_jobs: [],
   };
 }
 
@@ -448,6 +546,9 @@ if (typeof HTMLElement !== "undefined" && typeof customElements !== "undefined")
       this._draftOwner = card.owner || null;
       this._draftType = card.card_type || "regular";
       this._draftRating = "";
+      this._linked = [...(card.linked_jobs || [])];
+      this._pickerOpen = false;
+      this._query = "";
       this._build();
       document.body.append(this);
       document.addEventListener("keydown", this._onKey, true);
@@ -543,6 +644,8 @@ if (typeof HTMLElement !== "undefined" && typeof customElements !== "undefined")
         ),
       );
 
+      const linkedBlock = this._buildLinked();
+
       const minimum = h(
         "label",
         { class: "block" },
@@ -625,6 +728,7 @@ if (typeof HTMLElement !== "undefined" && typeof customElements !== "undefined")
             ),
           ),
           sections,
+          linkedBlock,
           minimum,
           notes,
         ),
@@ -641,6 +745,157 @@ if (typeof HTMLElement !== "undefined" && typeof customElements !== "undefined")
       });
 
       this.shadowRoot.replaceChildren(h("style", {}, THEME + EDITOR_CSS), backdrop, sheet);
+    }
+
+    /* ----- Linked jobs ----- */
+
+    _buildLinked() {
+      this._chipsEl = h("div", { class: "chips" });
+      this._pickerEl = h("div", { class: "picker-wrap" });
+      this._linkButton = h(
+        "button",
+        { class: "text-btn link-btn", type: "button", onclick: () => this._togglePicker() },
+        icon("mdi:link-variant-plus"),
+        "Link jobs",
+      );
+      const jobs = this.board.jobs();
+      const block = h(
+        "div",
+        { class: "block linked" },
+        h("div", { class: "linked-head" }, h("span", { class: "label" }, "Linked jobs"), this._linkButton),
+        h(
+          "span",
+          { class: "hint" },
+          jobs.length
+            ? "Whoever holds this card owns these jobs in Jobs"
+            : "No jobs found. Is the Jobs integration set up?",
+        ),
+        this._chipsEl,
+        this._pickerEl,
+      );
+      this._drawChips();
+      return block;
+    }
+
+    _drawChips() {
+      const byId = new Map(this.board.jobs().map((job) => [job.job_id, job]));
+      this._chipsEl.replaceChildren(
+        ...this._linked.map((id) => {
+          const job = byId.get(id);
+          return h(
+            "span",
+            { class: `job-chip${job && job.overdue ? " overdue" : ""}${job ? "" : " missing"}` },
+            h(
+              "button",
+              {
+                class: "chip-name",
+                type: "button",
+                title: job ? "Open in Jobs" : "This job isn't in Jobs any more",
+                onclick: () => job && openJob(this.board.hass, job, this.board),
+              },
+              job ? job.name : "Job not found",
+              job && job.overdue ? " · overdue" : "",
+            ),
+            h(
+              "button",
+              {
+                class: "chip-x",
+                type: "button",
+                "aria-label": `Unlink ${job ? job.name : "this job"}`,
+                onclick: () => this._setLinked(this._linked.filter((other) => other !== id)),
+              },
+              "×",
+            ),
+          );
+        }),
+      );
+    }
+
+    _togglePicker() {
+      this._pickerOpen = !this._pickerOpen;
+      this._linkButton.replaceChildren(
+        icon(this._pickerOpen ? "mdi:chevron-up" : "mdi:link-variant-plus"),
+        this._pickerOpen ? "Done linking" : "Link jobs",
+      );
+      if (!this._pickerOpen) {
+        this._pickerEl.replaceChildren();
+        return;
+      }
+      const search = h("input", {
+        type: "search",
+        class: "job-search",
+        placeholder: "Search jobs or rooms",
+        "aria-label": "Search jobs",
+        value: this._query,
+      });
+      this._listEl = h("div", { class: "job-list" });
+      search.addEventListener("input", () => {
+        this._query = search.value;
+        this._drawList();
+      });
+      this._pickerEl.replaceChildren(search, this._listEl);
+      this._drawList();
+      search.focus();
+    }
+
+    _drawList() {
+      if (!this._listEl) return;
+      const jobs = filterJobs(this.board.jobs(), this._query);
+      const taken = jobCardMap(this.board.cards());
+      const groups = groupByRoom(jobs).map((group) =>
+        h(
+          "div",
+          { class: "room" },
+          h("div", { class: "room-name" }, group.room),
+          group.jobs.map((job) => {
+            const other = taken.get(job.job_id);
+            const blocked = !!(other && other.id !== this.card.id);
+            const checked = this._linked.includes(job.job_id);
+            const box = h("input", {
+              type: "checkbox",
+              checked: checked ? true : null,
+              disabled: blocked ? true : null,
+              dataset: { job: job.job_id },
+            });
+            box.addEventListener("change", () => {
+              const next = box.checked
+                ? [...this._linked, job.job_id]
+                : this._linked.filter((id) => id !== job.job_id);
+              this._setLinked(next);
+            });
+            return h(
+              "label",
+              { class: `job-row${blocked ? " taken" : ""}` },
+              box,
+              h("span", { class: "job-name" }, job.name),
+              blocked ? h("span", { class: "on-card" }, `On ${other.title || "another card"}`) : null,
+            );
+          }),
+        ),
+      );
+      this._listEl.replaceChildren(...(groups.length ? groups : [h("div", { class: "hint" }, "No jobs match")]));
+    }
+
+    async _setLinked(next) {
+      const before = this._linked;
+      this._linked = next;
+      this._drawChips();
+      this._drawList();
+      if (this.mode === "create") return;
+      this._linkSaving = (this._linkSaving || 0) + 1;
+      this._setStatus("Saving…");
+      try {
+        const result = await this.board.linkJobs(this.card.id, next);
+        if (result && result.card) this.card = result.card;
+        this._setStatus("Saved");
+      } catch (err) {
+        this._linked = before;
+        this._drawChips();
+        this._drawList();
+        this._setStatus("Couldn't save");
+      } finally {
+        this._linkSaving -= 1;
+      }
     }
 
     _setType(key) {
@@ -770,6 +1025,9 @@ if (typeof HTMLElement !== "undefined" && typeof customElements !== "undefined")
       if (this._after) message.after = this._after;
       try {
         const result = await this.board.callWS(message);
+        if (this._linked.length && result && result.card) {
+          await this.board.linkJobs(result.card.id, this._linked).catch(() => {});
+        }
         if (this._draftRating && result && result.card) {
           await this.board.rateCard(result.card.id, this._draftRating).catch(() => {});
         }
@@ -825,6 +1083,11 @@ if (typeof HTMLElement !== "undefined" && typeof customElements !== "undefined")
       if (this._rating && this._rating !== active) {
         const mine = this.board.me && card.ratings ? card.ratings[this.board.me] || "" : "";
         if (this._rating.value !== mine) this._rating.value = mine;
+      }
+      if (!this._linkSaving && JSON.stringify(card.linked_jobs || []) !== JSON.stringify(this._linked)) {
+        this._linked = [...(card.linked_jobs || [])];
+        this._drawChips();
+        this._drawList();
       }
       const ownerKey = keyFromOwner(this.board.columnOwner(card));
       if (this._owner && this._owner !== active && this._owner.value !== ownerKey) {
@@ -967,6 +1230,70 @@ if (typeof HTMLElement !== "undefined" && typeof customElements !== "undefined")
     .block { display: flex; flex-direction: column; gap: 4px; }
     .label { font-weight: 500; }
     .hint { font-size: 0.85rem; color: var(--fp-muted); }
+
+    .job-chip {
+      display: inline-flex;
+      align-items: center;
+      max-width: 100%;
+      border: 1px solid var(--fp-line);
+      border-radius: 999px;
+      background: var(--fp-column);
+      color: var(--fp-text);
+      font: inherit;
+      font-size: 0.85rem;
+      overflow: hidden;
+    }
+    .job-chip.overdue { border-color: var(--warning-color, #ffa600); }
+    .job-chip.missing { opacity: 0.6; font-style: italic; }
+    .linked-head { display: flex; align-items: center; justify-content: space-between; }
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+    .chip-name, .chip-x {
+      border: none;
+      background: none;
+      color: inherit;
+      font: inherit;
+      padding: 4px 4px 4px 10px;
+    }
+    .chip-x { padding: 4px 10px 4px 4px; color: var(--fp-muted); font-size: 1rem; line-height: 1; }
+    .picker-wrap:empty { display: none; }
+    .picker-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 8px;
+      border: 1px solid var(--fp-line);
+      border-radius: 8px;
+    }
+    .job-search {
+      box-sizing: border-box;
+      width: 100%;
+      padding: 8px 10px;
+      border: 1px solid var(--fp-line);
+      border-radius: 8px;
+      background: var(--fp-column);
+      color: var(--fp-text);
+      font: inherit;
+    }
+    .job-list { max-height: 260px; overflow-y: auto; overscroll-behavior: contain; }
+    .job-list .room { margin-top: 8px; }
+    .job-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 6px 2px;
+      min-height: 32px;
+    }
+    .job-row input { width: 18px; height: 18px; flex: none; }
+    .job-name { flex: 1; min-width: 0; }
+    .job-row.taken { color: var(--fp-muted); }
+    .job-list .room-name {
+      font-size: 0.75rem;
+      font-weight: 500;
+      color: var(--fp-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .on-card { font-size: 0.8rem; color: var(--fp-muted); text-align: right; }
     .section .label::before {
       content: "";
       display: inline-block;
@@ -1061,10 +1388,53 @@ if (typeof HTMLElement !== "undefined" && typeof customElements !== "undefined")
     set hass(hass) {
       this._hass = hass;
       if (!this._unsub && !this._subscribing && this.isConnected) this._subscribe();
-      const key = this._computeNamesKey();
+      this._refreshJobs();
+      const key = `${this._computeNamesKey()}#${this._jobsKey}`;
       if (key !== this._namesKey) {
         this._namesKey = key;
         this._render();
+        if (this._editor) {
+          this._editor._drawChips();
+          this._editor._drawList();
+        }
+      }
+    }
+
+    /** Re-read the Jobs integration's jobs from hass, cheaply. */
+    _refreshJobs() {
+      const hass = this._hass;
+      if (!hass) return;
+      if (hass.entities !== this._entitiesRef || !this._jobIds) {
+        this._entitiesRef = hass.entities;
+        this._jobIds = jobEntityIds(hass);
+      }
+      const states = this._jobIds.map((id) => hass.states[id]);
+      const changed =
+        !this._jobStates ||
+        states.length !== this._jobStates.length ||
+        states.some((state, i) => state !== this._jobStates[i]);
+      if (!changed) return;
+      this._jobStates = states;
+      this._jobs = jobsFromHass(hass, this._jobIds);
+      this._jobsById = new Map(this._jobs.map((job) => [job.job_id, job]));
+      this._jobsKey = this._jobs.map((j) => `${j.job_id}|${j.name}|${j.overdue}|${j.room}`).join(";");
+    }
+
+    /** The Jobs integration's jobs, for the editor's picker. */
+    jobs() {
+      return this._jobs || [];
+    }
+
+    cards() {
+      return this._cards;
+    }
+
+    async linkJobs(cardId, jobIds) {
+      try {
+        return await this.callWS({ type: `${DOMAIN}/cards/link_jobs`, card_id: cardId, job_ids: jobIds });
+      } catch (err) {
+        this.toast(`Couldn't link the jobs: ${(err && err.message) || "unknown error"}`);
+        throw err;
       }
     }
 
@@ -1253,12 +1623,28 @@ if (typeof HTMLElement !== "undefined" && typeof customElements !== "undefined")
             this._reveal ? "Hide weights" : "Reveal weights",
           )
         : null;
+      const unlinkedCount = unlinkedJobs(this.jobs(), this._cards).length;
+      const unlinkedButton =
+        this._loaded && !this._error && this.jobs().length
+          ? h(
+              "button",
+              {
+                class: `unlinked-btn${this._showUnlinked ? " on" : ""}`,
+                type: "button",
+                "aria-pressed": String(!!this._showUnlinked),
+                title: "Jobs that aren't on any card",
+              },
+              icon("mdi:link-variant-off"),
+              `Unlinked ${unlinkedCount}`,
+            )
+          : null;
       if (showTitle || revealButton) {
         card.append(
           h(
             "div",
             { class: `card-header${showTitle ? "" : " bare"}` },
             h("span", { class: "header-title" }, showTitle ? this._config.title : ""),
+            unlinkedButton,
             revealButton,
           ),
         );
@@ -1278,6 +1664,7 @@ if (typeof HTMLElement !== "undefined" && typeof customElements !== "undefined")
           columns.map((column) => this._renderColumn(column)),
         );
         this._board = board;
+        if (this._showUnlinked && this.jobs().length) card.append(this._renderUnlinked());
         card.append(board);
       }
       card.append(h("div", { class: "toast", role: "status" }));
@@ -1382,7 +1769,72 @@ if (typeof HTMLElement !== "undefined" && typeof customElements !== "undefined")
           ),
         ),
         card.minimum_standard ? h("div", { class: "msc" }, card.minimum_standard) : null,
+        this._renderJobs(card),
         this._renderRatings(card),
+      );
+    }
+
+    _renderJobs(card) {
+      const ids = card.linked_jobs || [];
+      if (!ids.length) return null;
+      const byId = this._jobsById || new Map();
+      const overdue = ids.filter((id) => byId.get(id) && byId.get(id).overdue).length;
+      return h(
+        "div",
+        { class: "jobs-row" },
+        ids.slice(0, 3).map((id) => {
+          const job = byId.get(id);
+          return h(
+            "button",
+            {
+              class: `job-chip small${job && job.overdue ? " overdue" : ""}${job ? "" : " missing"}`,
+              type: "button",
+              title: job ? "Open in Jobs" : "This job isn't in Jobs any more",
+              dataset: { job: id },
+            },
+            job ? job.name : "Job not found",
+          );
+        }),
+        ids.length > 3 ? h("span", { class: "more" }, `+${ids.length - 3} more`) : null,
+        overdue ? h("span", { class: "overdue-note" }, `${overdue} overdue`) : null,
+      );
+    }
+
+    _renderUnlinked() {
+      const jobs = unlinkedJobs(this.jobs(), this._cards);
+      return h(
+        "div",
+        { class: "unlinked" },
+        h(
+          "div",
+          { class: "unlinked-head" },
+          jobs.length
+            ? `${jobs.length} job${jobs.length === 1 ? " isn't" : "s aren't"} on any card yet. Open a card and use Link jobs to add them.`
+            : "Every job is on a card.",
+        ),
+        groupByRoom(jobs).map((group) =>
+          h(
+            "div",
+            { class: "room" },
+            h("div", { class: "room-name" }, group.room),
+            h(
+              "div",
+              { class: "room-jobs" },
+              group.jobs.map((job) =>
+                h(
+                  "button",
+                  {
+                    class: `job-chip small${job.overdue ? " overdue" : ""}`,
+                    type: "button",
+                    title: "Open in Jobs",
+                    dataset: { job: job.job_id },
+                  },
+                  job.name,
+                ),
+              ),
+            ),
+          ),
+        ),
       );
     }
 
@@ -1425,6 +1877,17 @@ if (typeof HTMLElement !== "undefined" && typeof customElements !== "undefined")
         return;
       }
       const target = ev.target;
+      if (target.closest(".unlinked-btn")) {
+        this._showUnlinked = !this._showUnlinked;
+        this._render();
+        return;
+      }
+      const chip = target.closest(".job-chip[data-job]");
+      if (chip) {
+        const job = this._jobsById && this._jobsById.get(chip.dataset.job);
+        if (job) openJob(this._hass, job, this);
+        return;
+      }
       if (target.closest(".reveal-btn")) {
         this.setReveal(!this._reveal);
         return;
@@ -1710,7 +2173,7 @@ if (typeof HTMLElement !== "undefined" && typeof customElements !== "undefined")
     }
     .card-header.bare { padding: 8px 12px 0; }
     .header-title { flex: 1; min-width: 0; }
-    .reveal-btn {
+    .reveal-btn, .unlinked-btn {
       display: inline-flex;
       align-items: center;
       gap: 6px;
@@ -1722,11 +2185,60 @@ if (typeof HTMLElement !== "undefined" && typeof customElements !== "undefined")
       font-size: 0.85rem;
       --mdc-icon-size: 18px;
     }
-    .reveal-btn.on {
+    .unlinked-btn.on, .reveal-btn.on {
       background: var(--fp-accent);
       border-color: var(--fp-accent);
       color: var(--text-primary-color, #fff);
     }
+
+    .job-chip {
+      display: inline-flex;
+      align-items: center;
+      max-width: 100%;
+      border: 1px solid var(--fp-line);
+      border-radius: 999px;
+      background: var(--fp-column);
+      color: var(--fp-text);
+      font: inherit;
+      font-size: 0.85rem;
+      overflow: hidden;
+    }
+    .job-chip.overdue { border-color: var(--warning-color, #ffa600); }
+    .job-chip.missing { opacity: 0.6; font-style: italic; }
+    .job-chip.small {
+      padding: 2px 8px;
+      font-size: 0.75rem;
+      cursor: pointer;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+    }
+    .jobs-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px;
+      margin: 6px 8px 0 28px;
+      font-size: 0.75rem;
+    }
+    .jobs-row .more { color: var(--fp-muted); }
+    .overdue-note { color: var(--warning-color, #ffa600); font-weight: 500; }
+    .unlinked {
+      margin: 8px 12px 0;
+      padding: 10px 12px;
+      border-radius: var(--fp-radius);
+      background: var(--fp-column);
+    }
+    .unlinked-head { font-size: 0.9rem; margin-bottom: 6px; }
+    .unlinked .room { margin-top: 6px; }
+    .unlinked .room-name, .room-name {
+      font-size: 0.75rem;
+      font-weight: 500;
+      color: var(--fp-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      margin-bottom: 4px;
+    }
+    .room-jobs { display: flex; flex-wrap: wrap; gap: 4px; }
     .ratings {
       display: flex;
       flex-wrap: wrap;

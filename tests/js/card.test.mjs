@@ -110,3 +110,32 @@ test("ratings: labels and spotting a difference", async () => {
   // Ratings from someone no longer on the board don't count.
   assert.equal(ratingsDiffer({ ratings: { "person.alex": "heavy", "person.gone": "light" } }, people), false);
 });
+
+test("jobs: read from the Jobs integration's sensors, by platform", async () => {
+  const { jobsFromHass, unlinkedJobs, groupByRoom, filterJobs, jobCardMap } = await import(
+    "../../custom_components/household_fair_play/frontend/fair-play-card.js"
+  );
+  const hass = {
+    entities: {
+      "sensor.clean_the_oven": { platform: "household_management" },
+      "sensor.mow_lawn": { platform: "household_management" },
+      "sensor.household_sessions": { platform: "household_management" },
+      "sensor.lookalike": { platform: "something_else" },
+    },
+    states: {
+      "sensor.clean_the_oven": { state: "due", attributes: { job_id: "oven", kind: "recurring", friendly_name: "Clean the oven", room: "Kitchen", overdue: true } },
+      "sensor.mow_lawn": { state: "done", attributes: { job_id: "mow", kind: "recurring", friendly_name: "Mow lawn", room: "Outside" } },
+      "sensor.household_sessions": { state: "0", attributes: { sessions: [] } },
+      "sensor.lookalike": { state: "due", attributes: { job_id: "fake", kind: "recurring", friendly_name: "Not a job" } },
+    },
+  };
+  const jobs = jobsFromHass(hass);
+  assert.deepEqual(jobs.map((j) => j.job_id), ["oven", "mow"]);
+  assert.equal(jobs[0].overdue, true);
+  const cards = [{ id: "c1", title: "Kitchen", linked_jobs: ["oven"] }];
+  assert.equal(jobCardMap(cards).get("oven").id, "c1");
+  assert.deepEqual(unlinkedJobs(jobs, cards).map((j) => j.job_id), ["mow"]);
+  assert.deepEqual(groupByRoom(jobs).map((g) => g.room), ["Kitchen", "Outside"]);
+  assert.deepEqual(filterJobs(jobs, "out").map((j) => j.job_id), ["mow"]);
+  assert.deepEqual(filterJobs(jobs, "clean kitchen").map((j) => j.job_id), ["oven"]);
+});
